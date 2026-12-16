@@ -1,0 +1,156 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-tabla]{babel}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{amsmath,amssymb}
+\usepackage{hyperref}
+
+\geometry{margin=2.4cm}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=blue,
+  urlcolor=blue,
+  pdftitle={Práctica 10: Búsqueda de una cara},
+  pdfauthor={Luis Alejandro Ramos Aguirre}
+}
+\lstset{
+  basicstyle=\ttfamily\small,
+  columns=fullflexible,
+  frame=single,
+  breaklines=true,
+  showstringspaces=false
+}
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
+
+\begin{document}
+
+\hypersetup{pageanchor=false}
+\begin{titlepage}
+\centering
+\vspace*{1.2cm}
+{\Large Universidad Nacional de San Antonio Abad del Cusco\par}
+\vspace{0.35cm}
+{\large Escuela Profesional de Ingeniería Informática y de Sistemas\par}
+\vspace{2.0cm}
+{\large Curso: Visión por Computador\par}
+\vspace{1.0cm}
+{\huge\bfseries Práctica 10\par}
+\vspace{0.35cm}
+{\LARGE Búsqueda de una cara\par}
+\vspace{1.5cm}
+{\large Detección MTCNN y reconocimiento AdaFace\par}
+\vfill
+\begin{tabular}{rl}
+Autor: & Luis Alejandro Ramos Aguirre (Aral)\\
+Código: & 225425\\
+Modalidad: & Entrega individual\\
+Fecha: & 16 de diciembre de 2026
+\end{tabular}
+\vfill
+\end{titlepage}
+\hypersetup{pageanchor=true}
+\setcounter{page}{1}
+
+\section*{1. Portada}
+La portada identifica la universidad, escuela, práctica, autor, código, curso y fecha de entrega.
+
+\section{Introducción y objetivos}
+La búsqueda de una persona en una galería puede plantearse como detección de caras seguida de comparación en un espacio de características. En esta práctica se toma una fotografía de enrolamiento de Loreto y se la compara con cada cara detectada en cinco imágenes de grupo.
+
+El objetivo es implementar y ejecutar un flujo reproducible que detecte caras con MTCNN, extraiga embeddings de 512 dimensiones con AdaFace IR-50, calcule similitud coseno y muestre las coincidencias que superan 0.45. También se estudia el efecto de los umbrales 0.35, 0.45 y 0.55.
+
+\section{Marco teórico}
+\subsection{MTCNN}
+MTCNN es una cascada de tres redes convolucionales: P-Net propone regiones candidatas a distintas escalas; R-Net refina las cajas y elimina falsos candidatos; O-Net realiza la clasificación y regresión final, además de localizar cinco puntos faciales. La implementación de detección utilizada es \texttt{facenet-pytorch} \cite{zhang2016mtcnn,timeslerFacenetPytorch}. Los puntos de ojos, nariz y boca permiten alinear cada cara antes de reconocerla.
+
+\subsection{AdaFace}
+AdaFace es un método de reconocimiento facial entrenado con un margen adaptativo que utiliza la norma de las características como aproximación a la calidad de la imagen: ajusta la dificultad del margen según la calidad facial \cite{kim2022adaface}. En inferencia se emplea el backbone IR-50 oficial entrenado con MS1MV2, que genera un vector de 512 componentes. El vector se normaliza con norma L2. Los pesos provienen del repositorio oficial \cite{adafaceCode}; la licencia del modelo limita su uso a investigación no comercial salvo autorización adicional.
+
+\subsection{Similitud coseno}
+Con embeddings L2-normalizados, el producto punto equivale a la similitud coseno. Para el embedding de enrolamiento \(X\) y las filas de embeddings de galería \(Y\), se calcula \(s=Y X\). Cada cara con \(s_j>0.45\) se considera candidata a coincidencia. El umbral es una decisión operativa, no una probabilidad ni una garantía de identidad.
+
+\section{Metodología}
+El proceso ejecutado se resume en la Figura conceptual siguiente:
+
+\begin{center}
+\fbox{\parbox{0.91\linewidth}{\centering
+\texttt{loreto.jpg} + galería \(\longrightarrow\) MTCNN y cinco landmarks
+\(\longrightarrow\) alineamiento 112\(\times\)112
+\(\longrightarrow\) AdaFace IR-50
+\(\longrightarrow\) embeddings L2 de 512
+\(\longrightarrow\) producto \(Y X\) y umbral
+\(\longrightarrow\) CSV, imágenes y composición
+}}
+\end{center}
+
+Las imágenes se cargan en RGB para MTCNN. Las cajas se limitan a las dimensiones de la imagen y se ordenan de forma determinista. Si hay varias caras de enrolamiento, se selecciona la de mayor área; si no se detecta una cara, el proceso falla explícitamente. Las caras se alinean usando los cinco landmarks de MTCNN y la plantilla facial canónica de 112\(\times\)112 píxeles. Antes de AdaFace, el recorte se transforma a BGR y se normaliza como \((x/255-0.5)/0.5\).
+
+La matriz \texttt{BB} tiene forma \(N\times5\), con columnas \([k,x_1,y_1,x_2,y_2]\); \(k\) es el índice de imagen de galería comenzando en uno. \(X\) tiene forma \((512,)\), \(Y\) tiene forma \(N\times512\) y la fila \(j\) de \(Y\) corresponde a la fila \(j\) de \texttt{BB}. Los índices \(j\) comienzan en cero.
+
+\section{Implementación}
+El código se divide en \texttt{src/detect.py} (MTCNN, cajas y carga de imágenes), \texttt{src/embed.py} (alineamiento y AdaFace), \texttt{src/match.py} (producto coseno y umbral), \texttt{src/viz.py} (figuras) y \texttt{src/main.py} (pipeline de línea de comandos). El notebook conserva la numeración del enunciado y llama a estas funciones reutilizables.
+
+\begin{lstlisting}[language=Python,caption={Extracción de embeddings y matching}]
+X = embed_face(model, enrollment_image, bbox, landmarks, device)
+Y = np.stack(gallery_embeddings)  # (N, 512), embeddings L2
+scores = Y @ X
+matches = np.flatnonzero(scores > 0.45)
+\end{lstlisting}
+
+Los pesos no se incluyen en el repositorio: el notebook los descarga desde el enlace oficial publicado por AdaFace y verifica la ruta del checkpoint. La carpeta de datos ya extraída evita descomprimir de nuevo; si falta, el notebook busca \texttt{loreto.zip} en la raíz y excluye \texttt{\_\_MACOSX} y archivos ocultos.
+
+\section{Resultados}
+La ejecución completa utilizó PyTorch en CPU. MTCNN encontró \(N=35\) caras: 1 en \texttt{ing01.jpg}, 10 en \texttt{ing02.jpg}, 5 en \texttt{ing03.jpg}, 4 en \texttt{ing04.jpg} y 15 en \texttt{ing05.jpg}. Se obtuvieron \(X\in\mathbb{R}^{512}\), \(Y\in\mathbb{R}^{35\times512}\) y 35 puntuaciones coseno.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.28\linewidth]{figuras/enrollment_face.jpg}
+\caption{Cara de enrolamiento alineada a 112\(\times\)112 píxeles.}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.98\linewidth]{figuras/galeria_anotada.jpg}
+\caption{Galería completa. Las cajas rojas indican las cinco caras que superan el umbral 0.45; el score se muestra sobre cada caja.}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.98\linewidth]{figuras/comparacion.jpg}
+\caption{Composición de la cara de enrolamiento y las caras coincidentes.}
+\end{figure}
+
+\subsection{Puntuaciones y umbrales}
+La Tabla~\ref{tab:scores} muestra las puntuaciones de todas las caras detectadas. Los datos completos de cajas se encuentran en \texttt{results/bb.csv}; \texttt{results/scores.csv} conserva las cajas y los scores con mayor precisión.
+
+\input{resultados_tabla.tex}
+
+\section{Discusión y limitaciones}
+En este conjunto, los cinco rostros que visualmente corresponden a Loreto fueron encontrados, uno por cada imagen de galería: \(j=\{0,10,13,18,21\}\). Sus scores son 0.6564, 0.7299, 0.6933, 0.7256 y 0.7216. Los tres umbrales probados produjeron el mismo conjunto de cinco índices; las otras 30 caras permanecieron bajo 0.35. En la inspección visual de estas imágenes no se observaron falsos positivos ni falsos negativos: todas las coincidencias marcadas corresponden a la persona enrolada y cada imagen contiene una coincidencia. Esta conclusión es específica de la galería pequeña entregada, no una medición general de tasas de error.
+
+El experimento no dispone de etiquetas independientes para un protocolo estadístico, ni cubre cambios amplios de pose, iluminación, resolución o demografía. MTCNN puede omitir caras muy pequeñas o devolver cajas de baja calidad; la calidad de alineamiento afecta el embedding. El umbral debe calibrarse en datos representativos para otra aplicación. AdaFace y sus pesos se publican para investigación no comercial; la reutilización debe respetar la licencia.
+
+\section{Conclusiones}
+Se implementó y ejecutó el pipeline MTCNN--AdaFace para las seis imágenes suministradas. La correspondencia entre \texttt{BB}, \(Y\) y \texttt{scores} se mantuvo durante todo el flujo, las cajas se recortaron a los límites de cada imagen y las figuras y CSV se guardaron en \texttt{results/}. Para esta galería, los umbrales evaluados recuperan las mismas cinco apariciones visualmente correctas de Loreto; el tamaño reducido del conjunto limita cualquier generalización.
+
+\section{Referencias}
+\bibliographystyle{plain}
+\bibliography{referencias}
+
+\appendix
+\section{Enlace al repositorio}
+Código fuente, notebook ejecutado, datos, resultados e informe:
+\href{https://github.com/Alejandro225425/practica10-searchface}
+{Repositorio público practica10-searchface en GitHub}.
+
+\end{document}
